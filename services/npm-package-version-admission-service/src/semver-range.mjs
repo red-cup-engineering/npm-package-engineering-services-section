@@ -34,15 +34,16 @@ export function parseVersion(text) {
   return readVersion(text.trim().replace(/^v/u, ""));
 }
 
-function compareIdentifier(left, right) {
+function compareIdentifier(left, right, legacyNumericPrerelease) {
   const leftNumeric = /^\d+$/u.test(left);
   const rightNumeric = /^\d+$/u.test(right);
   if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+  if (leftNumeric && legacyNumericPrerelease) return Math.sign(Number(left) - Number(right));
   if (leftNumeric && left.length !== right.length) return left.length - right.length;
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function compare(left, right) {
+function compare(left, right, legacyNumericPrerelease = false) {
   for (const key of ["major", "minor", "patch"]) {
     if (left[key] !== right[key]) return left[key] - right[key];
   }
@@ -50,18 +51,27 @@ function compare(left, right) {
     return right.prerelease.length - left.prerelease.length;
   }
   for (let index = 0; index < Math.min(left.prerelease.length, right.prerelease.length); index++) {
-    const order = compareIdentifier(left.prerelease[index], right.prerelease[index]);
-    if (order) return order;
+    const a = left.prerelease[index], b = right.prerelease[index];
+    if (a !== b) return compareIdentifier(a, b, legacyNumericPrerelease);
   }
   return left.prerelease.length - right.prerelease.length;
 }
 
 /** Compare version precedence. Build metadata carries provenance only. */
 export function compareVersions(a, b) {
+  return compareParsedVersions(a, b, false);
+}
+
+/** Reproduce the numeric prerelease comparison used by npm's semver 7 for archived snapshots. */
+export function compareVersionsWithLegacyNumericPrerelease(a, b) {
+  return compareParsedVersions(a, b, true);
+}
+
+function compareParsedVersions(a, b, legacyNumericPrerelease) {
   const left = parseVersion(a);
   const right = parseVersion(b);
   if (!left || !right) throw new TypeError("Expected two npm versions");
-  return compare(left, right);
+  return compare(left, right, legacyNumericPrerelease);
 }
 
 /** A partial version uses null for each wildcard position. */
