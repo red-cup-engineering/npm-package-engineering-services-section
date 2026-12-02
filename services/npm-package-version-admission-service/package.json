@@ -1,6 +1,6 @@
 {
   "name": "@red-cup-engineering/npm-package-version-admission-service",
-  "version": "0.2.5-dev.2",
+  "version": "0.2.5-dev.3",
   "type": "module",
   "private": false,
   "description": "Admits npm package versions and dependency ranges.",
