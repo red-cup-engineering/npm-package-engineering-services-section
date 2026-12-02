@@ -1,6 +1,6 @@
 {
   "name": "@red-cup-engineering/npm-package-version-admission-service",
-  "version": "0.2.5-dev.1",
+  "version": "0.2.5-dev.2",
   "type": "module",
   "private": false,
   "description": "Admits npm package versions and dependency ranges.",
@@ -11,10 +11,10 @@
   },
   "files": [
     "src",
-    "test/semver-range.test.mjs"
+    "test/*.test.mjs"
   ],
   "scripts": {
-    "test": "node --test test/semver-range.test.mjs"
+    "test": "node --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=24.2.0"

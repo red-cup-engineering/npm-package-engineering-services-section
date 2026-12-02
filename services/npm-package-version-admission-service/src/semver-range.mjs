@@ -155,25 +155,34 @@ function rangeSets(range) {
   return readRange(range)?.sets ?? null;
 }
 
-function matchesComparator(current, [operator, bound]) {
-  const order = compare(current, bound);
+function matchesComparator(current, [operator, bound], legacyNumericPrerelease) {
+  const order = compare(current, bound, legacyNumericPrerelease);
   if (operator === "=") return order === 0;
   if (operator === ">=") return order >= 0;
   if (operator === "<=") return order <= 0;
   return operator === ">" ? order > 0 : order < 0;
 }
 
-function satisfiesSets(current, sets) {
-  return sets.some(set => set.every(term => matchesComparator(current, term))
+function satisfiesSets(current, sets, legacyNumericPrerelease) {
+  return sets.some(set => set.every(term => matchesComparator(current, term, legacyNumericPrerelease))
     && (!current.prerelease.length || set.some(([, bound]) => bound.prerelease.length
       && bound.major === current.major && bound.minor === current.minor && bound.patch === current.patch)));
 }
 
 /** Whether a version meets one of the range's alternatives. */
 export function satisfies(current, range) {
+  return satisfiesRange(current, range, false);
+}
+
+/** Apply npm semver 7 comparison when receiving a historical range decision. */
+export function satisfiesWithLegacyNumericPrerelease(current, range) {
+  return satisfiesRange(current, range, true);
+}
+
+function satisfiesRange(current, range, legacyNumericPrerelease) {
   const parsed = typeof current === "string" ? parseVersion(current) : current;
   const sets = rangeSets(range);
-  return Boolean(parsed && sets && satisfiesSets(parsed, sets));
+  return Boolean(parsed && sets && satisfiesSets(parsed, sets, legacyNumericPrerelease));
 }
 
 /** Whether the input is an npm range, including unrestricted wildcards. */
@@ -200,13 +209,22 @@ export const rangeNamesPrerelease = (range) => readRange(range)?.namesPrerelease
 
 /** Choose the highest admitted version. Keep the first spelling at equal precedence. */
 export function highestSatisfying(versions, range) {
+  return selectHighest(versions, range, false);
+}
+
+/** Keep the same first version at an npm semver 7 numeric prerelease tie. */
+export function highestSatisfyingWithLegacyNumericPrerelease(versions, range) {
+  return selectHighest(versions, range, true);
+}
+
+function selectHighest(versions, range, legacyNumericPrerelease) {
   const sets = rangeSets(range);
   if (!sets) return null;
   let selected = null;
   let best;
   for (const candidate of versions) {
     const parsed = parseVersion(candidate);
-    if (parsed && satisfiesSets(parsed, sets) && (!best || compare(parsed, best) > 0)) {
+    if (parsed && satisfiesSets(parsed, sets, legacyNumericPrerelease) && (!best || compare(parsed, best, legacyNumericPrerelease) > 0)) {
       selected = candidate;
       best = parsed;
     }
