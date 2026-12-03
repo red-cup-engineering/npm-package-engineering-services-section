@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isRange, normalizeNpmSemver78Version, selectNpmSemver78Range } from "../src/semver-range.mjs";
+import { isRange, normalizeNpmSemver78Version, satisfiesNpmSemver78Range, selectNpmSemver78Range } from "../src/semver-range.mjs";
 
 const versions = [
   "not-a-version", "0.0.0", "0.1.0", "1.0.0", "1.2.0", "1.2.3-dev.2", "1.2.3-dev.9",
@@ -49,4 +49,22 @@ test("exact normalization preserves npm version spelling and drops build metadat
   assert.equal(normalizeNpmSemver78Version("1.2.3-1000000000000000000.a"), versions.at(-1));
   assert.equal(normalizeNpmSemver78Version("=1.2.3"), null);
   assert.equal(normalizeNpmSemver78Version("1.2"), null);
+});
+
+test("direct admission retains npm semver 7.8.5 prerelease branches", () => {
+  const prerelease = "1.2.3-dev.2";
+  for (const range of [
+    ">=v0.0.0 || 1.2.3-dev.2",
+    "1.2.3-dev.2 || >=v0.0.0+build",
+    "v0.0.0 - * || 1.2.3-dev.2",
+  ]) {
+    assert.equal(satisfiesNpmSemver78Range(prerelease, range), true, range);
+    assert.deepEqual(selectNpmSemver78Range([prerelease], range), { version: null }, range);
+    assert.equal(satisfiesNpmSemver78Range("1.2.3-dev.3", range), false, range);
+  }
+  assert.equal(satisfiesNpmSemver78Range(prerelease, ">=0.0.0 || 1.2.3-dev.2"), false);
+  assert.equal(satisfiesNpmSemver78Range("1.2.3", "1.x.2"), false);
+  assert.equal(satisfiesNpmSemver78Range("1.2.3+metadata", "^1.2"), true);
+  assert.equal(satisfiesNpmSemver78Range(versions.at(-2), versions.at(-1)), true);
+  assert.equal(satisfiesNpmSemver78Range(undefined, "*"), false);
 });
