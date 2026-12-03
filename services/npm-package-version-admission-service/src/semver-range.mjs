@@ -11,6 +11,17 @@ const version = new RegExp(
 const partialVersion = new RegExp(
   "^v?(" + component + ")(?:\\.(" + component + "))?(?:\\.(" + component + "))?" + suffix + "$", "u",
 );
+// The older grammar bounds each identifier. Expansion can discard build metadata
+// or wildcard components before the bound on an exact comparator is applied.
+const legacyNumeric = "(?:0|[1-9]\\d{0,256})";
+const legacyComponent = legacyNumeric + "|[xX*]";
+const legacyPrerelease = "(?:" + legacyNumeric + "|\\d{0,256}[A-Za-z-][0-9A-Za-z-]{0,250})";
+const legacyBuild = "[0-9A-Za-z-]{1,250}";
+const legacyPartialVersion = new RegExp(
+  "^(" + legacyComponent + ")(?:\\.(" + legacyComponent + ")(?:\\.(" + legacyComponent + ")"
+  + "(?:-(" + legacyPrerelease + "(?:\\." + legacyPrerelease + ")*))?"
+  + "(?:\\+" + legacyBuild + "(?:\\." + legacyBuild + ")*)?)?)?$", "u",
+);
 const at = (major, minor, patch, prerelease = []) => ({ major, minor, patch, prerelease });
 const zero = at(0, 0, 0);
 const empty = at(0, 0, 0, ["0"]);
@@ -76,9 +87,10 @@ function compareParsedVersions(a, b, legacyNumericPrerelease) {
 }
 
 /** A partial version uses null for each wildcard position. */
-function readPartial(text, npm78 = false) {
-  if (text.length > 256) return null;
-  const match = partialVersion.exec(npm78 ? text.replace(/^[v=\s]+/u, "") : text);
+function readPartial(text, npmVersion) {
+  if (npmVersion !== 77 && text.length > 256) return null;
+  const pattern = npmVersion === 77 ? legacyPartialVersion : partialVersion;
+  const match = pattern.exec(npmVersion !== undefined ? text.replace(/^[v=\s]+/u, "") : text);
   if (!match) return null;
   const part = value => value === undefined || /^[xX*]$/u.test(value) ? null : Number(value);
   let [major, minor, patch] = match.slice(1, 4).map(part);
@@ -86,7 +98,7 @@ function readPartial(text, npm78 = false) {
   const misplacedWildcard = (major === null && minor !== null) || (minor === null && patch !== null);
   if (major === null) minor = null;
   if (minor === null) patch = null;
-  const usedParts = npm78 ? [major, minor, patch] : originalParts;
+  const usedParts = npmVersion !== undefined ? [major, minor, patch] : originalParts;
   if (!usedParts.every(value => value === null || Number.isSafeInteger(value))) return null;
   if (match[3] === undefined && (match[4] || text.includes("+"))) return null;
   return { ...at(major, minor, patch, patch === null ? [] : match[4]?.split(".")), misplacedWildcard };
@@ -121,20 +133,24 @@ function comparator(operator, parsed) {
   return [[operator, low]];
 }
 
-function readNpm78HyphenEndpoint(text, upper) {
-  const parsed = readPartial(text, true);
+function readNpmHyphenEndpoint(text, upper, npmVersion) {
+  const parsed = readPartial(text, npmVersion);
   if (!parsed || parsed.patch === null) return parsed;
-  return (upper && parsed.prerelease.length > 0) || parseVersion(text) ? parsed : null;
+  if (upper && parsed.prerelease.length) {
+    return npmVersion !== 77 || precedenceSpelling(parsed).length <= 256 ? parsed : null;
+  }
+  return parseVersion(text) ? parsed : null;
 }
 
-function readComparator(token, npm78) {
+function readComparator(token, npmVersion) {
   const split = /^(>=|<=|>|<|=|\^|~>?)?(.*)$/u;
   const [, operator = "=", version] = split.exec(token);
   const approximate = operator === "^" || operator === "~" || operator === "~>";
-  const parsed = readPartial(version, npm78);
-  if (parsed && (!npm78 || approximate || (!parsed.misplacedWildcard
+  const parsed = readPartial(version, npmVersion);
+  if (npmVersion === 77 && approximate && parsed?.patch != null && precedenceSpelling(parsed).length > 256) return null;
+  if (parsed && (npmVersion === undefined || approximate || ((npmVersion === 77 || !parsed.misplacedWildcard)
     && (parsed.patch === null || parseVersion(version))))) return { parsed, operator, version };
-  if (!npm78) return null;
+  if (npmVersion === undefined) return null;
   // npm applies star removal before checking an otherwise unrecognized comparator.
   const afterStar = token.replace(/(?:<|>)?=?\*/u, "");
   if (token === afterStar) return null;
@@ -144,15 +160,19 @@ function readComparator(token, npm78) {
     ? { parsed: remaining, operator: remainingOperator, version: remainingVersion } : null;
 }
 
-function readComparatorSet(alternative, npm78, direct = false) {
+function readComparatorSet(alternative, npmVersion, direct = false) {
   const usual = alternative.trim();
-  const text = npm78 ? usual.replace(/\s+/gu, " ").replace(buildMetadata, "").trim() : usual;
+  const normalizedSpace = npmVersion === undefined ? usual : usual.replace(/\s+/gu, " ");
+  const text = npmVersion === 78 ? normalizedSpace.replace(buildMetadata, "").trim()
+    // In the older grammar an extra > after a spaced ~> can be consumed by comparator trimming.
+    : npmVersion === 77 ? normalizedSpace.replace(/(^| )~> >(?==? ?[v=]*[0-9xX*])/gu, "$1~>")
+    : normalizedSpace;
   if (!text) return { terms: [], namesPrerelease: false };
-  const endpoints = text.split(npm78 ? " - " : /\s+-\s+/u);
+  const endpoints = text.split(npmVersion !== undefined ? " - " : /\s+-\s+/u);
   if (endpoints.length === 2) {
     const [lower, upper] = endpoints;
-    const low = npm78 ? readNpm78HyphenEndpoint(lower, false) : readPartial(lower);
-    const high = npm78 ? readNpm78HyphenEndpoint(upper, true) : readPartial(upper);
+    const low = npmVersion !== undefined ? readNpmHyphenEndpoint(lower, false, npmVersion) : readPartial(lower);
+    const high = npmVersion !== undefined ? readNpmHyphenEndpoint(upper, true, npmVersion) : readPartial(upper);
     if (!low || !high) return null;
     const terms = hyphenRange(low, high);
     if (direct && low.patch !== null && lower.startsWith("v")) terms[0].push(true);
@@ -162,13 +182,13 @@ function readComparatorSet(alternative, npm78, direct = false) {
   let namesPrerelease = false;
   // npm trims a standalone comparator before tilde ranges. With a spaced
   // second operator, ~> = 1 leaves a malformed comparator, unlike ~ = 1.
-  if (npm78 && /(?:^| )~> = /u.test(text)) return null;
-  const comparatorText = npm78
+  if (npmVersion !== undefined && /(?:^| )~> = /u.test(text)) return null;
+  const comparatorText = npmVersion !== undefined
     ? text.replace(/(^|\s)((?:~>?|\^)=|>=|<=|>|<|=)\s+(?=[v=]*[0-9xX*])/gu, "$1$2")
       .replace(/(\^|~>?)\s+/gu, "$1")
     : text.replace(/(>=|<=|>|<|=|\^|~>?)\s+/gu, "$1");
   for (const token of comparatorText.split(/\s+/u)) {
-    const reading = readComparator(token, npm78);
+    const reading = readComparator(token, npmVersion);
     if (!reading) return null;
     const { parsed, operator, version } = reading;
     namesPrerelease ||= parsed.prerelease.length > 0;
@@ -179,9 +199,9 @@ function readComparatorSet(alternative, npm78, direct = false) {
   return { terms, namesPrerelease };
 }
 
-function readRange(range, npm78 = false, direct = false) {
+function readRange(range, npmVersion, direct = false) {
   if (typeof range !== "string") return null;
-  const alternatives = range.split("||").map(alternative => readComparatorSet(alternative, npm78, direct));
+  const alternatives = range.split("||").map(alternative => readComparatorSet(alternative, npmVersion, direct));
   if (alternatives.some(alternative => alternative === null || alternative.terms.some(([, bound]) => (
     ![bound.major, bound.minor, bound.patch].every(Number.isSafeInteger)
   )))) return null;
@@ -261,21 +281,30 @@ export function highestSatisfyingWithLegacyNumericPrerelease(versions, range) {
   return selectHighest(versions, range, true);
 }
 
-/** Normalize an exact npm semver 7.8 version to its precedence spelling. */
-export function normalizeNpmSemver78Version(text) {
+/** Whether strict semver 7.7.2 accepts this npm dependency range. */
+export function isNpmSemver77Range(range) {
+  return readRange(range, 77) !== null;
+}
+
+/** Normalize a valid npm version to its precedence spelling. */
+export function normalizeNpmSemverVersion(text) {
   const parsed = parseVersion(text);
-  if (!parsed) return null;
-  const { major, minor, patch, prerelease } = parsed;
+  return parsed ? precedenceSpelling(parsed) : null;
+}
+
+function precedenceSpelling({ major, minor, patch, prerelease }) {
   const base = `${major}.${minor}.${patch}`;
   return prerelease.length ? `${base}-${prerelease.join(".")}` : base;
 }
+
+export const normalizeNpmSemver78Version = normalizeNpmSemverVersion;
 
 /** Read npm semver 7.8 range admission and select the first highest release.
  * A null result is an invalid range, so registry callers can try a dist-tag.
  * A valid range with no matching version returns { version: null }.
  */
 export function selectNpmSemver78Range(versions, range) {
-  const sets = readRange(range, true)?.sets;
+  const sets = readRange(range, 78)?.sets;
   return sets ? { version: highestUnderSets(versions, sets, true) } : null;
 }
 
@@ -284,7 +313,7 @@ export function selectNpmSemver78Range(versions, range) {
  */
 export function satisfiesNpmSemver78Range(version, range) {
   const parsed = parseVersion(version);
-  const sets = readRange(range, true, true)?.sets;
+  const sets = readRange(range, 78, true)?.sets;
   return Boolean(parsed && sets && satisfiesSets(parsed, sets, true));
 }
 
