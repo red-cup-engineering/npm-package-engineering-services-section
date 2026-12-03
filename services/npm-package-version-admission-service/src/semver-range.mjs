@@ -133,7 +133,7 @@ function readComparator(token, npm78) {
   const approximate = operator === "^" || operator === "~" || operator === "~>";
   const parsed = readPartial(version, npm78);
   if (parsed && (!npm78 || approximate || (!parsed.misplacedWildcard
-    && (parsed.patch === null || parseVersion(version))))) return { parsed, operator };
+    && (parsed.patch === null || parseVersion(version))))) return { parsed, operator, version };
   if (!npm78) return null;
   // npm applies star removal before checking an otherwise unrecognized comparator.
   const afterStar = token.replace(/(?:<|>)?=?\*/u, "");
@@ -141,10 +141,10 @@ function readComparator(token, npm78) {
   const [, remainingOperator = "=", remainingVersion] = split.exec(afterStar);
   const remaining = parseVersion(remainingVersion);
   return remaining && !["^", "~", "~>"].includes(remainingOperator)
-    ? { parsed: remaining, operator: remainingOperator } : null;
+    ? { parsed: remaining, operator: remainingOperator, version: remainingVersion } : null;
 }
 
-function readComparatorSet(alternative, npm78) {
+function readComparatorSet(alternative, npm78, direct = false) {
   const usual = alternative.trim();
   const text = npm78 ? usual.replace(/\s+/gu, " ").replace(buildMetadata, "").trim() : usual;
   if (!text) return { terms: [], namesPrerelease: false };
@@ -154,7 +154,9 @@ function readComparatorSet(alternative, npm78) {
     const low = npm78 ? readNpm78HyphenEndpoint(lower, false) : readPartial(lower);
     const high = npm78 ? readNpm78HyphenEndpoint(upper, true) : readPartial(upper);
     if (!low || !high) return null;
-    return { terms: hyphenRange(low, high), namesPrerelease: Boolean(low.prerelease.length || high.prerelease.length) };
+    const terms = hyphenRange(low, high);
+    if (direct && low.patch !== null && lower.startsWith("v")) terms[0].push(true);
+    return { terms, namesPrerelease: Boolean(low.prerelease.length || high.prerelease.length) };
   }
   const terms = [];
   let namesPrerelease = false;
@@ -168,20 +170,25 @@ function readComparatorSet(alternative, npm78) {
   for (const token of comparatorText.split(/\s+/u)) {
     const reading = readComparator(token, npm78);
     if (!reading) return null;
-    const { parsed, operator } = reading;
+    const { parsed, operator, version } = reading;
     namesPrerelease ||= parsed.prerelease.length > 0;
-    terms.push(...comparator(operator, parsed));
+    const expanded = comparator(operator, parsed);
+    if (direct && operator === ">=" && version.startsWith("v") && parsed.patch !== null) expanded[0].push(true);
+    terms.push(...expanded);
   }
   return { terms, namesPrerelease };
 }
 
-function readRange(range, npm78 = false) {
+function readRange(range, npm78 = false, direct = false) {
   if (typeof range !== "string") return null;
-  const alternatives = range.split("||").map(alternative => readComparatorSet(alternative, npm78));
+  const alternatives = range.split("||").map(alternative => readComparatorSet(alternative, npm78, direct));
   if (alternatives.some(alternative => alternative === null || alternative.terms.some(([, bound]) => (
     ![bound.major, bound.minor, bound.patch].every(Number.isSafeInteger)
   )))) return null;
-  const normalized = alternatives.map(({ terms }) => terms.filter(([operator, bound]) => operator !== ">=" || compare(bound, zero) !== 0));
+  // npm strips >=0.0.0 before canonicalizing comparator spelling. A literal
+  // >=v0.0.0 remains in a direct test, so it cannot swallow prerelease branches.
+  const normalized = alternatives.map(({ terms }) => terms.filter(([operator, bound, retainZero]) =>
+    retainZero || operator !== ">=" || compare(bound, zero) !== 0));
   return {
     sets: normalized.some(set => set.length === 0) ? [[]] : normalized,
     namesPrerelease: alternatives.some(alternative => alternative.namesPrerelease),
@@ -270,6 +277,15 @@ export function normalizeNpmSemver78Version(text) {
 export function selectNpmSemver78Range(versions, range) {
   const sets = readRange(range, true)?.sets;
   return sets ? { version: highestUnderSets(versions, sets, true) } : null;
+}
+
+/** Test one string version against the authored npm semver 7.8 range.
+ * Unlike registry selection, this does not reparse the formatted range.
+ */
+export function satisfiesNpmSemver78Range(version, range) {
+  const parsed = parseVersion(version);
+  const sets = readRange(range, true, true)?.sets;
+  return Boolean(parsed && sets && satisfiesSets(parsed, sets, true));
 }
 
 function selectHighest(versions, range, legacyNumericPrerelease) {
