@@ -1,0 +1,23 @@
+{
+  "name": "@red-cup-engineering/npm-package-packing-service",
+  "version": "0.1.0-dev.0",
+  "type": "module",
+  "description": "Observe npm package carrier selection through isolated offline packing.",
+  "exports": {
+    "./inspect-carriers": "./src/inspect-npm-package-carriers.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "test/*.test.mjs"],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/red-cup-engineering/npm-package-engineering-services-section.git",
+    "directory": "services/npm-package-packing-service"
+  },
+  "license": "MIT"
+}
